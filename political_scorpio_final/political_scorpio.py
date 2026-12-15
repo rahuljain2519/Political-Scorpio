@@ -172,30 +172,69 @@ sources_used must contain source numbers already present in SOURCE MATERIAL.
         f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}"
         f"/ai/run/{CLOUDFLARE_TEXT_MODEL}"
     )
-    response = requests.post(
-        endpoint,
-        headers={
-            "Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}",
-            "Content-Type": "application/json",
-        },
-        json={"prompt": prompt + "\n\nSOURCE MATERIAL:\n" + source_text(items[:8]), "stream": False},
-        timeout=180,
-    )
-    if not response.ok:
+    prompt += """narration must be 80-105 Hindi words and must not contain any digits unless they appear in the sources.
+Output format (double quotes, no markdown, no extra text):
+{"headline": "...", "hook": "...", "narration": "...", "visual_points": ["...", "...", "...", "..."], "cta": "...", "sources_used": [1]}
+"""
+    last_error = None
+    for attempt in range(1, 4):
         try:
-            detail = response.json()
-        except Exception:
-            detail = response.text[:1500]
-        raise RuntimeError(f"Cloudflare text HTTP {response.status_code}: {detail}")
+            response = requests.post(
+                endpoint,
+                headers={
+                    "Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "messages": [
+                        {"role": "system", "content": prompt},
+                        {"role": "user", "content": "SOURCE MATERIAL:\n" + source_text(items[:8])},
+                    ],
+                    "max_tokens": 2048,
+                    "temperature": 0.2,
+                    "stream": False,
+                },
+                timeout=180,
+            )
+            if not response.ok:
+                try:
+                    detail = response.json()
+                except Exception:
+                    detail = response.text[:1500]
+                raise RuntimeError(f"Cloudflare text HTTP {response.status_code}: {detail}")
 
-    payload = response.json()
-    if payload.get("success") is False:
-        raise RuntimeError(str(payload.get("errors") or payload))
-    raw = payload.get("result", {}).get("response", "")
-    raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE)
-    data = validate_script(json.loads(raw), items)
-    data["generation_note"] = "Cloudflare text draft based on RSS titles/snippets. Claims require human verification."
-    return data
+            payload = response.json()
+            if payload.get("success") is False:
+                raise RuntimeError(str(payload.get("errors") or payload))
+            data = validate_script(_parse_model_json(payload.get("result", {}).get("response", "")), items)
+            data["generation_note"] = "Cloudflare text draft based on RSS titles/snippets. Claims require human verification."
+            return data
+        except Exception as exc:
+            last_error = exc
+            log(f"Cloudflare script attempt {attempt}/3 failed: {exc}")
+    raise RuntimeError(f"Cloudflare script failed after 3 attempts: {last_error}")
+
+
+def _parse_model_json(raw):
+    """Extract a JSON object from a model reply that may include markdown or extra text."""
+    if isinstance(raw, dict):
+        return raw
+    text = str(raw or "").strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        raise ValueError("No JSON object in model reply: " + text[:300])
+    candidate = text[start:end + 1]
+    try:
+        return json.loads(candidate)
+    except json.JSONDecodeError:
+        # Common model slips: smart quotes and trailing commas.
+        fixed = candidate.replace("“", '"').replace("”", '"')
+        fixed = re.sub(r",\s*([}\]])", r"\1", fixed)
+        try:
+            return json.loads(fixed)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid JSON from model ({exc}): " + candidate[:300])
 
 
 def make_script(items):
@@ -204,6 +243,9 @@ def make_script(items):
             return make_cloudflare_script(items)
         except Exception as exc:
             log(f"Cloudflare script generation warning: {exc}")
+        if os.getenv("GITHUB_ACTIONS"):
+            log("Ollama is not available on GitHub Actions; using the cautious source-based fallback.")
+            return safe_fallback(items)
 
     prompt = """You write Hindi political news explainers for Political Scorpio.
 Use ONLY facts explicitly present in the supplied source titles and summaries.
@@ -246,9 +288,23 @@ Use source numbers from [S1]... in the supplied material. Do not include facts f
 
 # Edge-based Hindi text renderer. Pillow remains responsible for graphics.
 EDGE_TEXT_ITEMS = []
-EDGE_EXE = Path(
-    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-)
+def _find_browser():
+    """Find a Chromium-based browser for Hindi text shaping (Edge on Windows, Chrome on Linux)."""
+    import shutil
+    candidates = [
+        os.getenv("BROWSER_EXE", ""),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ]
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge"):
+        candidates.append(shutil.which(name) or "")
+    for candidate in candidates:
+        if candidate and Path(candidate).exists():
+            return Path(candidate)
+    return Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+
+EDGE_EXE = _find_browser()
+BROWSER_FONTS = "'Nirmala UI','Noto Sans Devanagari','Noto Sans',Arial,sans-serif"
 
 def load_font(size, bold=False):
     """Load font metadata; actual Hindi shaping is handled by Microsoft Edge."""
@@ -326,34 +382,41 @@ def draw_wrapped(draw, text, xy, font, fill, max_width,
     return xy[1] + max_lines * (font.size + line_gap)
 
 def render_edge_text(base):
-    """Render queued scene text with Edge when available, otherwise use Linux-compatible Pillow."""
+    """Render queued scene text with a browser when available, otherwise use Pillow."""
     if not EDGE_TEXT_ITEMS:
         return base
+    if EDGE_EXE.exists():
+        try:
+            return _render_browser_text(base)
+        except Exception as exc:
+            log(f"Browser text rendering unavailable, using Pillow: {exc}")
+    return _render_pillow_text(base)
 
-    if not EDGE_EXE.exists():
-        combined = base.convert("RGBA")
-        draw = ImageDraw.Draw(combined)
-        for item in EDGE_TEXT_ITEMS:
-            font = load_font(item["size"], item["bold"])
-            color = item["color"]
-            if color.startswith("rgb"):
-                numbers = re.findall(r"\d+", color)
-                fill = tuple(int(number) for number in numbers[:3])
-            else:
-                fill = color
+def _render_pillow_text(base):
+    combined = base.convert("RGBA")
+    draw = ImageDraw.Draw(combined)
+    for item in EDGE_TEXT_ITEMS:
+        font = load_font(item["size"], item["bold"])
+        color = item["color"]
+        if color.startswith("rgb"):
+            numbers = re.findall(r"\d+", color)
+            fill = tuple(int(number) for number in numbers[:3])
+        else:
+            fill = color
 
-            if item["kind"] == "wrapped":
-                lines = wrap_text(draw, item["text"], font, item["width"])
-                for line_index, line in enumerate(lines[:item["max_lines"]]):
-                    y = item["y"] + line_index * item["line_height"]
-                    draw.text((item["x"], y), line, font=font, fill=fill,
-                              stroke_width=item.get("stroke", 0), stroke_fill=(0, 0, 0, 255))
-            else:
-                draw.text((item["x"], item["y"]), item["text"], font=font, fill=fill,
-                          anchor=item["anchor"] or "la",
+        if item["kind"] == "wrapped":
+            lines = wrap_text(draw, item["text"], font, item["width"])
+            for line_index, line in enumerate(lines[:item["max_lines"]]):
+                y = item["y"] + line_index * item["line_height"]
+                draw.text((item["x"], y), line, font=font, fill=fill,
                           stroke_width=item.get("stroke", 0), stroke_fill=(0, 0, 0, 255))
-        return combined.convert("RGB")
+        else:
+            draw.text((item["x"], item["y"]), item["text"], font=font, fill=fill,
+                      anchor=item["anchor"] or "la",
+                      stroke_width=item.get("stroke", 0), stroke_fill=(0, 0, 0, 255))
+    return combined.convert("RGB")
 
+def _render_browser_text(base):
     OUT.mkdir(parents=True, exist_ok=True)
     html_path = OUT / "edge_scene.html"
     png_path = OUT / "edge_scene.png"
@@ -364,7 +427,7 @@ def render_edge_text(base):
         weight = 700 if item["bold"] else 400
         style = (
             f"position:absolute;left:{item['x']}px;top:{item['y']}px;"
-            f"font-family:'Nirmala UI','Nirmala UI Semilight',Arial,sans-serif;"
+            f"font-family:{BROWSER_FONTS};"
             f"font-size:{item['size']}px;font-weight:{weight};"
             f"color:{item['color']};"
         )
@@ -425,6 +488,10 @@ def render_edge_text(base):
         f"--screenshot={png_path.resolve()}",
         html_path.resolve().as_uri(),
     ]
+    if os.name != "nt":
+        command[1:1] = ["--no-sandbox", f"--user-data-dir={(OUT / 'browser_profile').resolve()}"]
+    if png_path.exists():
+        png_path.unlink()
 
     result = subprocess.run(
         command, capture_output=True, text=True, timeout=45
@@ -438,6 +505,8 @@ def render_edge_text(base):
     overlay = Image.open(png_path).convert("RGBA")
     if overlay.size != (WIDTH, HEIGHT):
         raise RuntimeError(f"Unexpected Edge image dimensions: {overlay.size}")
+    if overlay.getchannel("A").getextrema()[0] == 255:
+        raise RuntimeError("Browser screenshot has no transparent background.")
 
     combined = Image.alpha_composite(base.convert("RGBA"), overlay)
     return combined.convert("RGB")

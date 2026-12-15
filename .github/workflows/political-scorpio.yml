@@ -40,7 +40,9 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-cjk
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-cjk libraqm0
+          fc-list | grep -i "Devanagari" | head -3 || true
+          (google-chrome --version || chromium --version || echo "No Chrome found; Pillow text fallback will be used") 2>/dev/null
 
       - name: Install Python dependencies
         run: |
