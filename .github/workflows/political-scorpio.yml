@@ -1,0 +1,80 @@
+name: Political Scorpio - Generate and Upload
+
+on:
+  schedule:
+    - cron: "30 2 * * *"
+    - cron: "30 13 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: political-scorpio-video
+  cancel-in-progress: false
+
+jobs:
+  generate-and-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    defaults:
+      run:
+        working-directory: political_scorpio_final
+
+    env:
+      GITHUB_ACTIONS: "1"
+      CLOUDFLARE_TEXT_MODE: "1"
+
+    steps:
+      - name: Checkout project
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: political_scorpio_final/requirements.txt
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-noto-cjk
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install google-auth google-auth-oauthlib google-api-python-client
+
+      - name: Generate latest video
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_TEXT_MODEL: ${{ vars.CLOUDFLARE_TEXT_MODEL || '@cf/meta/llama-3.1-8b-instruct' }}
+          EDGE_VOICE: ${{ vars.EDGE_VOICE || 'hi-IN-MadhurNeural' }}
+          CHANNEL_NAME: ${{ vars.CHANNEL_NAME || 'POLITICAL SCORPIO' }}
+        run: python political_scorpio.py --images cloudflare
+
+      - name: Upload to YouTube
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_VISIBILITY: ${{ vars.YOUTUBE_VISIBILITY || 'private' }}
+          YOUTUBE_TITLE: ${{ vars.YOUTUBE_TITLE || 'Political Scorpio - Political News Update' }}
+          YOUTUBE_DESCRIPTION: ${{ vars.YOUTUBE_DESCRIPTION || '' }}
+        run: python upload_youtube.py
+
+      - name: Upload generated artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: political-scorpio-${{ github.run_id }}
+          path: |
+            political_scorpio_final/output/latest.mp4
+            political_scorpio_final/output/latest_package.md
+            political_scorpio_final/output/visual_pack/
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,10 @@
+.venv/
+.env
+/backups/
+/voice_sample.mp3
+assets/*.jpg
+assets/*.wav
+output/*
+!output/.gitkeep
+__pycache__/
+*.pyc
