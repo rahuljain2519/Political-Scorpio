@@ -13,12 +13,22 @@ def main():
         print("Missing YouTube dependencies. Run: pip install google-auth google-auth-oauthlib google-api-python-client")
         return 1
 
-    client_id = os.getenv("YOUTUBE_CLIENT_ID", "").strip()
-    client_secret = os.getenv("YOUTUBE_CLIENT_SECRET", "").strip()
-    refresh_token = os.getenv("YOUTUBE_REFRESH_TOKEN", "").strip()
+    def clean(name):
+        # Tolerate copy/paste slips: surrounding whitespace, quotes, or "NAME=value".
+        value = os.getenv(name, "").strip().strip('"').strip("'").strip()
+        if value.upper().startswith(name + "="):
+            value = value[len(name) + 1:].strip().strip('"').strip("'")
+        return value
+
+    client_id = clean("YOUTUBE_CLIENT_ID")
+    client_secret = clean("YOUTUBE_CLIENT_SECRET")
+    refresh_token = clean("YOUTUBE_REFRESH_TOKEN")
     if not all((client_id, client_secret, refresh_token)):
         print("Missing YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, or YOUTUBE_REFRESH_TOKEN.")
         return 2
+    print(f"Using OAuth client ID {client_id[:6]}...{client_id[-30:]} (length {len(client_id)})")
+    if not client_id.endswith(".apps.googleusercontent.com"):
+        print("WARNING: YOUTUBE_CLIENT_ID should end with .apps.googleusercontent.com - check the GitHub secret.")
 
     video_path = Path("output/latest.mp4")
     pack_path = Path("output/latest_package.md")
