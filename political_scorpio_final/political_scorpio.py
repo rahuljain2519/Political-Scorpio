@@ -347,11 +347,11 @@ def render_edge_text(base):
                 for line_index, line in enumerate(lines[:item["max_lines"]]):
                     y = item["y"] + line_index * item["line_height"]
                     draw.text((item["x"], y), line, font=font, fill=fill,
-                              stroke_width=item["stroke"], stroke_fill=(0, 0, 0, 255))
+                              stroke_width=item.get("stroke", 0), stroke_fill=(0, 0, 0, 255))
             else:
                 draw.text((item["x"], item["y"]), item["text"], font=font, fill=fill,
                           anchor=item["anchor"] or "la",
-                          stroke_width=item["stroke"], stroke_fill=(0, 0, 0, 255))
+                          stroke_width=item.get("stroke", 0), stroke_fill=(0, 0, 0, 255))
         return combined.convert("RGB")
 
     OUT.mkdir(parents=True, exist_ok=True)
@@ -388,7 +388,7 @@ def render_edge_text(base):
                 elif anchor == "rm":
                     style += "transform:translate(-100%,-50%);"
 
-            if item["stroke"]:
+            if item.get("stroke"):
                 n = max(1, item["stroke"])
                 c = item["stroke_color"]
                 style += (
