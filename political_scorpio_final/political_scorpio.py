@@ -313,13 +313,16 @@ def load_font(size, bold=False):
         "/usr/share/fonts/opentype/noto/NotoSansDevanagari-Bold.ttf" if bold else "/usr/share/fonts/opentype/noto/NotoSansDevanagari-Regular.ttf",
         r"C:\Windows\Fonts\NirmalaB.ttf" if bold else r"C:\Windows\Fonts\Nirmala.ttf",
         r"C:\Windows\Fonts\NirmalaUI-Bold.ttf" if bold else r"C:\Windows\Fonts\NirmalaUI.ttf",
+        r"C:\Windows\Fonts\Nirmala.ttc",
         r"C:\Windows\Fonts\mangal.ttf",
         r"C:\Windows\Fonts\arialbd.ttf" if bold else r"C:\Windows\Fonts\arial.ttf",
     ]
     for candidate in candidates:
         if Path(candidate).exists():
             try:
-                return ImageFont.truetype(candidate, size)
+                font = ImageFont.truetype(candidate, size)
+                font.requested_bold = bold
+                return font
             except Exception:
                 pass
     raise RuntimeError("No usable Windows font found.")
@@ -342,7 +345,7 @@ def draw_hi(draw, xy, text, font, fill, anchor=None,
         "anchor": anchor,
         "stroke": stroke_width,
         "stroke_color": _css_color(stroke_fill or (0, 0, 0)),
-        "bold": "bold" in font.getname()[1].lower(),
+        "bold": getattr(font, "requested_bold", "bold" in font.getname()[1].lower()),
     })
 
 def wrap_text(draw, text, font, max_width):
@@ -365,7 +368,7 @@ def wrap_text(draw, text, font, max_width):
     return lines or [""]
 
 def draw_wrapped(draw, text, xy, font, fill, max_width,
-                 max_lines=4, line_gap=18):
+                 max_lines=4, line_gap=18, align="left"):
     """Queue a fixed-width Hindi text box for Edge."""
     EDGE_TEXT_ITEMS.append({
         "kind": "wrapped",
@@ -377,9 +380,12 @@ def draw_wrapped(draw, text, xy, font, fill, max_width,
         "color": _css_color(fill),
         "max_lines": max_lines,
         "line_height": font.size + line_gap,
-        "bold": "bold" in font.getname()[1].lower(),
+        "align": align,
+        "bold": getattr(font, "requested_bold", "bold" in font.getname()[1].lower()),
     })
     return xy[1] + max_lines * (font.size + line_gap)
+
+_BROWSER_WARNED = []
 
 def render_edge_text(base):
     """Render queued scene text with a browser when available, otherwise use Pillow."""
@@ -389,7 +395,9 @@ def render_edge_text(base):
         try:
             return _render_browser_text(base)
         except Exception as exc:
-            log(f"Browser text rendering unavailable, using Pillow: {exc}")
+            if not _BROWSER_WARNED:
+                log(f"Browser text rendering unavailable, using Pillow: {exc}")
+                _BROWSER_WARNED.append(True)
     return _render_pillow_text(base)
 
 def _render_pillow_text(base):
@@ -408,7 +416,10 @@ def _render_pillow_text(base):
             lines = wrap_text(draw, item["text"], font, item["width"])
             for line_index, line in enumerate(lines[:item["max_lines"]]):
                 y = item["y"] + line_index * item["line_height"]
-                draw.text((item["x"], y), line, font=font, fill=fill,
+                x = item["x"]
+                if item.get("align") == "center":
+                    x += max(0, (item["width"] - font.getlength(line)) / 2)
+                draw.text((x, y), line, font=font, fill=fill,
                           stroke_width=item.get("stroke", 0), stroke_fill=(0, 0, 0, 255))
         else:
             draw.text((item["x"], item["y"]), item["text"], font=font, fill=fill,
@@ -434,7 +445,7 @@ def _render_browser_text(base):
 
         if item["kind"] == "wrapped":
             style += (
-                f"width:{item['width']}px;"
+                f"width:{item['width']}px;text-align:{item.get('align', 'left')};"
                 f"line-height:{item['line_height']}px;"
                 f"display:-webkit-box;-webkit-box-orient:vertical;"
                 f"-webkit-line-clamp:{item['max_lines']};"
@@ -673,57 +684,37 @@ def _fallback_news_graphic(base, title, scene_no):
 
 
 def make_scene(title, subtitle, scene_no, total, image_path=None, section="ANALYSIS", visual_paths=None, visual_points=None):
-    """Dense Indian broadcast-news composition with prominent Hindi type and restrained red-yellow accents."""
+    """Clean news layout: title once at the top, one large image, and a single subtitle line block."""
     EDGE_TEXT_ITEMS.clear()
-    paths = list(visual_paths or [])
+    paths = [Path(p) for p in (visual_paths or []) if p and Path(p).exists()]
+    if not paths and image_path and Path(image_path).exists():
+        paths = [Path(image_path)]
     base = rounded_gradient((WIDTH, HEIGHT), (8, 12, 24), (28, 34, 52))
     d = ImageDraw.Draw(base)
-    # Breaking strip and compact channel identity.
-    d.rectangle((0, 0, WIDTH, 22), fill=(220, 25, 42))
-    d.rectangle((0, 22, WIDTH, 220), fill=(8, 10, 17))
-    d.polygon([(0, 220), (WIDTH, 175), (WIDTH, 220), (0, 265)], fill=(220, 25, 42))
-    d.rectangle((0, 220, WIDTH, 228), fill=(255, 207, 63))
-    draw_hi(d, (58, 50), CHANNEL, load_font(34, True), (255, 255, 255))
-    draw_hi(d, (WIDTH-58, 58), f'{scene_no:02d}/{total:02d}', load_font(28, True), (255, 208, 74), anchor='ra')
-    d.rounded_rectangle((55, 112, WIDTH-55, 202), radius=12, fill=(205, 20, 38))
-    draw_wrapped(d, title, (82, 126), load_font(44, True), (255, 255, 255), WIDTH-164, 2, 10)
-    # Main visual: varied broadcast layouts instead of a repeated generic card.
-    if not paths and image_path and Path(image_path).exists(): paths = [Path(image_path)]
-    if len(paths) >= 2 and scene_no % 3 == 2:
-        _photo_card(base, paths[(scene_no-1) % len(paths)], (55,270,1025,770), 0.35 + (scene_no%2)*0.25)
-        _photo_card(base, paths[(scene_no) % len(paths)], (55,790,535,1160), 0.55)
-        _photo_card(base, paths[(scene_no+1) % len(paths)], (545,790,1025,1160), 0.35)
-    elif paths:
-        chosen = paths[(scene_no-1) % len(paths)]
-        _photo_card(base, chosen, (55,270,1025,1160), 0.25 + (scene_no%3)*0.25)
-        # Small source-context strip, not a fabricated quote.
-        d = ImageDraw.Draw(base)
-        d.rectangle((55,1080,1025,1160), fill=(5,8,14))
-        draw_hi(d,(82,1095),'GROUND REPORT  •  NEWS VISUAL',load_font(25,True),(255,205,90))
+    # Header: channel name and the scene title (shown only here).
+    d.rectangle((0, 0, WIDTH, 16), fill=(220, 25, 42))
+    d.rectangle((0, 16, WIDTH, 232), fill=(8, 10, 17))
+    draw_hi(d, (58, 40), CHANNEL, load_font(32, True), (255, 255, 255))
+    d.rounded_rectangle((55, 100, WIDTH-55, 218), radius=12, fill=(205, 20, 38))
+    draw_wrapped(d, title, (80, 112), load_font(42, True), (255, 255, 255), WIDTH-160, 2, 10, align="center")
+    d.rectangle((0, 232, WIDTH, 238), fill=(255, 207, 63))
+    # Main visual for what is being said in this part of the narration.
+    if paths:
+        _photo_card(base, paths[(scene_no-1) % len(paths)], (40, 262, WIDTH-40, 1300), 0.4)
     else:
         _fallback_news_graphic(base, title, scene_no)
     d = ImageDraw.Draw(base)
-    # Red/black lower-third headline and narration captions.
-    d.rectangle((0, 1188, WIDTH, 1210), fill=(220, 25, 42))
-    d.polygon([(55, 1210), (520, 1210), (470, 1438), (55, 1438)], fill=(10, 12, 19))
-    d.polygon([(520, 1210), (WIDTH, 1210), (WIDTH, 1438), (470, 1438)], fill=(220, 25, 42))
-    draw_hi(d, (55, 1232), section.upper(), load_font(25, True), (255, 203, 86))
-    draw_wrapped(d, title, (55, 1275), load_font(43, True), (255, 255, 255), WIDTH-110, 2, 12)
-    d.rounded_rectangle((48, 1460, WIDTH-48, 1695), radius=14, fill=(245, 207, 58), outline=(255, 235, 145), width=3)
-    draw_wrapped(d, subtitle, (82, 1495), load_font(34, True), (12, 15, 24), WIDTH-164, 4, 14)
-    # Scrolling ticker base; Hindi text is rendered by Edge with the rest of the composition.
-    d.rectangle((0,1715,WIDTH,1785), fill=(5,7,12))
-    d.rectangle((0,1715,250,1785), fill=(220,25,42))
-    draw_hi(d,(22,1730),'बड़ी खबर',load_font(29,True),(255,255,255))
-    draw_hi(d,(275,1730),str(title)[:55],load_font(27,True),(255,220,130))
-    # Brand footer.
-    d.rectangle((0,1800,WIDTH,1920), fill=(8,9,14))
-    d.rectangle((0,1800,WIDTH,1808), fill=(245,180,40))
-    draw_hi(d,(55,1832),'POLITICAL SCORPIO',load_font(31,True),(255,255,255))
-    draw_hi(d,(WIDTH-55,1840),'खबर • संदर्भ • विश्लेषण',load_font(24,True),(255,200,95),anchor='ra')
-    # Animated-looking static accent elements that move with camera animation.
-    d.rectangle((55,1882,WIDTH-55,1888), fill=(45,48,58))
-    d.rectangle((55,1882,55 + int((WIDTH-110)*scene_no/max(1,total)),1888), fill=(220,25,42))
+    # Subtitle: the phrase currently being spoken.
+    if subtitle:
+        d.rounded_rectangle((40, 1324, WIDTH-40, 1544), radius=18, fill=(5, 7, 12), outline=(255, 207, 63), width=3)
+        draw_wrapped(d, subtitle, (76, 1352), load_font(50, True), (255, 255, 255), WIDTH-152, 2, 22, align="center")
+    # Brand footer with scene progress.
+    d.rectangle((0, 1800, WIDTH, 1920), fill=(8, 9, 14))
+    d.rectangle((0, 1800, WIDTH, 1806), fill=(245, 180, 40))
+    draw_hi(d, (55, 1832), CHANNEL, load_font(30, True), (255, 255, 255))
+    draw_hi(d, (WIDTH-55, 1840), 'खबर • संदर्भ • विश्लेषण', load_font(24, True), (255, 200, 95), anchor='ra')
+    d.rectangle((55, 1884, WIDTH-55, 1889), fill=(45, 48, 58))
+    d.rectangle((55, 1884, 55 + int((WIDTH-110)*scene_no/max(1, total)), 1889), fill=(220, 25, 42))
     return np.asarray(render_edge_text(base))
 
 
@@ -734,6 +725,38 @@ def make_scene(title, subtitle, scene_no, total, image_path=None, section="ANALY
 def _visual_slug(value):
     value = re.sub(r"[^a-zA-Z0-9]+", "-", str(value or "").lower()).strip("-")
     return (value[:48] or "political-story")
+
+
+def english_scene_briefs(segments, data, items):
+    """Ask the Cloudflare text model for one English visual description per narration segment."""
+    if not CLOUDFLARE_ACCOUNT_ID or not CLOUDFLARE_API_TOKEN:
+        return None
+    numbered = "\n".join(f"{i + 1}. {seg}" for i, seg in enumerate(segments))
+    instructions = (
+        "You plan images for a Hindi political news video. For each numbered narration segment, write ONE short "
+        "English description (12-25 words) of a single image that matches what that segment says. Describe places, "
+        "objects, institutions or symbolic scenes. Do not describe real politicians' faces, text, signs or logos. "
+        "Do not add facts that are not in the segment. "
+        f'Return ONLY JSON: {{"scenes": [exactly {len(segments)} strings in order]}}'
+    )
+    try:
+        response = requests.post(
+            f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/run/{CLOUDFLARE_TEXT_MODEL}",
+            headers={"Authorization": f"Bearer {CLOUDFLARE_API_TOKEN}", "Content-Type": "application/json"},
+            json={"messages": [{"role": "system", "content": instructions},
+                               {"role": "user", "content": f"Headline: {data.get('headline', '')}\n\nSegments:\n{numbered}"}],
+                  "max_tokens": 1200, "temperature": 0.2},
+            timeout=120,
+        )
+        response.raise_for_status()
+        scenes = _parse_model_json(response.json().get("result", {}).get("response", "")).get("scenes")
+        if not isinstance(scenes, list) or len(scenes) != len(segments) or not all(isinstance(x, str) and x.strip() for x in scenes):
+            raise ValueError("wrong number of scene descriptions")
+        log("Scene image briefs matched to narration segments.")
+        return [x.strip()[:300] for x in scenes]
+    except Exception as exc:
+        log(f"Scene brief generation unavailable, using narration text in image prompts: {exc}")
+        return None
 
 
 def create_visual_pack(data, items):
@@ -800,11 +823,19 @@ def create_visual_pack(data, items):
         "When a specific event is not established by the supplied sources, use a clearly editorial symbolic scene.",
         "", "## Individual image prompts", ""
     ]
+    segments = scene_segments(data.get("narration", ""), len(titles))
+    briefs = english_scene_briefs(segments, data, items) or [""] * len(titles)
     for i, title in enumerate(titles, 1):
         role = scene_descriptions[min(i - 1, len(scene_descriptions) - 1)]
+        segment = segments[i - 1]
+        if briefs[i - 1]:
+            subject = f"The image must show: {briefs[i - 1]}. "
+        else:
+            subject = (f"The image must illustrate what the narrator says during this scene "
+                       f"(Hindi, depict its meaning, do not write it): {segment}. ")
         prompt = (
             f"Create one premium cinematic editorial news image for an Indian political explainer. "
-            f"Scene purpose: {role}. Subject/detail to represent: {title}. "
+            f"{subject}Scene purpose: {role}. "
             f"Story headline: {data.get('headline','')}. "
             "Use a visually specific setting and meaningful foreground/background layers; "
             "Leave clear negative space near the top and bottom for heavy Devanagari headlines and red-yellow labels; "
@@ -816,7 +847,7 @@ def create_visual_pack(data, items):
         )
         filename = f"scene_{i:02d}.png"
         manifest["scenes"].append({
-            "scene": i, "title": title, "purpose": role,
+            "scene": i, "title": title, "purpose": role, "narration": segment, "brief": briefs[i - 1],
             "filename": filename, "prompt": prompt
         })
         prompt_lines.extend([f"### {filename} — Scene {i}: {title}", "", prompt, ""])
@@ -943,14 +974,88 @@ def load_visual_pack():
     return data, items, scene_images
 
 
+_PUNCT_RE = re.compile(r"[\s\u0964\u0965,.!?;:\"'()\[\]\-\u2013\u2014\u201c\u201d\u2018\u2019]")
+
+
+def _content_len(text):
+    """Length of spoken characters, ignoring spaces and punctuation."""
+    return len(_PUNCT_RE.sub("", str(text or "")))
+
+
+def scene_segments(text, count):
+    """Split narration into `count` consecutive parts, snapping to sentence ends where possible."""
+    words = str(text or "").split()
+    count = max(1, count)
+    if len(words) <= count:
+        return [words[i] if i < len(words) else "" for i in range(count)]
+    sentence_ends = {i + 1 for i, w in enumerate(words) if re.search(r"[\u0964\u0965!?.]$", w)}
+    phrase_ends = {i + 1 for i, w in enumerate(words) if re.search(r"[,;:]$", w)}
+    cuts, previous = [], 0
+    for k in range(1, count):
+        ideal = k * len(words) / count
+        near = [e for e in sentence_ends if abs(e - ideal) <= 4 and e > previous]
+        if not near:
+            near = [e for e in phrase_ends if abs(e - ideal) <= 3 and e > previous]
+        cut = min(near, key=lambda e: abs(e - ideal)) if near else int(round(ideal))
+        cut = max(previous + 1, min(cut, len(words) - (count - k)))
+        cuts.append(cut)
+        previous = cut
+    bounds = [0] + cuts + [len(words)]
+    return [" ".join(words[bounds[i]:bounds[i + 1]]) for i in range(count)]
+
+
 def split_narration(text, count):
-    sentences = [s.strip() for s in re.split(r"(?<=[।!?])\s*", text) if s.strip()]
-    if not sentences:
-        sentences = [text]
-    groups = [[] for _ in range(count)]
-    for i, sentence in enumerate(sentences):
-        groups[min(count-1, int(i*count/len(sentences)))].append(sentence)
-    return [" ".join(g) if g else "" for g in groups]
+    return scene_segments(text, count)
+
+
+def caption_phrases(text, max_words=7):
+    """Short subtitle phrases: break at punctuation, then at most `max_words` words."""
+    phrases = []
+    for part in re.split(r"(?<=[\u0964\u0965,!?;])\s+", str(text or "").strip()):
+        words = part.split()
+        if not words:
+            continue
+        n_chunks = max(1, -(-len(words) // max_words))
+        size = -(-len(words) // n_chunks)
+        for i in range(0, len(words), size):
+            phrases.append(" ".join(words[i:i + size]))
+    # Merge very short phrases (1-2 words) with a neighbour so subtitles don't flash.
+    merged = []
+    for phrase in phrases:
+        if merged and (len(phrase.split()) < 3 or len(merged[-1].split()) < 3) \
+                and len(merged[-1].split()) + len(phrase.split()) <= max_words + 2:
+            merged[-1] += " " + phrase
+        else:
+            merged.append(phrase)
+    return merged
+
+
+def load_voice_timing(audio_path):
+    timing_file = OUT / "voice_timing.json"
+    try:
+        if timing_file.exists() and timing_file.stat().st_mtime >= Path(audio_path).stat().st_mtime - 5:
+            words = json.loads(timing_file.read_text(encoding="utf-8"))
+            if words and all("start" in w and "text" in w for w in words):
+                return words
+    except Exception as exc:
+        log(f"Voice timing unavailable, estimating subtitle timing: {exc}")
+    return []
+
+
+def make_time_map(words, duration):
+    """Map a fraction of the narration's spoken characters to a time in the audio."""
+    total = sum(_content_len(w["text"]) for w in words)
+    if not words or total == 0:
+        return lambda fraction: max(0.0, min(1.0, fraction)) * duration
+    fractions, times, acc = [0.0], [0.0], 0
+    for w in words:
+        fractions.append(acc / total); times.append(float(w["start"]))
+        acc += _content_len(w["text"])
+        fractions.append(acc / total); times.append(float(w.get("end", w["start"])))
+    order = np.argsort(fractions, kind="stable")
+    fractions = np.array(fractions)[order]
+    times = np.maximum.accumulate(np.array(times)[order])
+    return lambda fraction: float(np.interp(fraction, fractions, times))
 
 def get_media_duration(path):
     cmd = ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(path)]
@@ -958,24 +1063,8 @@ def get_media_duration(path):
     return max(1.0, float(result.stdout.strip()))
 
 def animate_scene_frame(frame, progress, scene_no):
-    """Cinematic Ken Burns motion with alternating zoom and directional drift."""
-    h, w = frame.shape[:2]
-    p = max(0.0, min(1.0, float(progress)))
-    ease = 0.5 - 0.5 * np.cos(np.pi * p)
-    if scene_no % 2:
-        zoom = 1.045 + 0.035 * ease
-        direction = 1
-    else:
-        zoom = 1.080 - 0.035 * ease
-        direction = -1
-    drift_x = direction * (p - 0.5) * w * 0.055
-    drift_y = np.sin(p * np.pi) * h * 0.009
-    angle = np.sin(p * np.pi) * (0.22 if scene_no % 3 == 0 else -0.16)
-    matrix = cv2.getRotationMatrix2D((w / 2, h / 2), angle, zoom)
-    matrix[0, 2] += drift_x
-    matrix[1, 2] += drift_y
-    return cv2.warpAffine(frame, matrix, (w, h), flags=cv2.INTER_CUBIC,
-                          borderMode=cv2.BORDER_REFLECT)
+    """Camera motion is disabled: scenes stay still so the image and subtitles are easy to follow."""
+    return frame
 
 # SCORPIO_VISUAL_UPGRADE_V1
 
@@ -1060,46 +1149,62 @@ def make_ticker_frame(frame, ticker_layer, progress):
 
 \
 def render_video(data, audio_path, items=None, scene_images=None):
-    items = items or []
-    visual_paths = collect_visual_assets(data, items)
     points = data.get("visual_points", [])[:4]
     titles = [data.get("hook", "आज की राजनीतिक खबर"), data.get("headline", "राजनीतिक खबर")] + points + [data.get("cta", "अपनी राय कमेंट करें।")]
-    subtitles = split_narration(data["narration"], len(titles))
+    segments = scene_segments(data["narration"], len(titles))
     duration = get_media_duration(audio_path)
-    weights = [max(1, len(x.split())) for x in subtitles]
-    total_weight = sum(weights)
-    durations = [duration*w/total_weight for w in weights]
+    words = load_voice_timing(audio_path)
+    log("Syncing scenes and subtitles to " + ("voice word timings." if words else "estimated narration timing."))
+    to_time = make_time_map(words, duration)
+
+    # Each scene gets its narration segment; each segment is shown as short subtitle phrases.
+    total_len = max(1, sum(_content_len(seg) for seg in segments))
+    plan, acc = [], 0
+    for i, segment in enumerate(segments):
+        cues = []
+        for phrase in caption_phrases(segment):
+            cues.append({"text": phrase, "start": to_time(acc / total_len)})
+            acc += _content_len(phrase)
+        plan.append({"index": i, "title": titles[i], "cues": cues,
+                     "start": cues[0]["start"] if cues else to_time(acc / total_len)})
+    plan[0]["start"] = 0.0
+    if plan[0]["cues"]:
+        plan[0]["cues"][0]["start"] = 0.0
+    for i, scene in enumerate(plan):
+        scene["end"] = plan[i + 1]["start"] if i + 1 < len(plan) else duration
+    plan = [scene for scene in plan if scene["end"] - scene["start"] > 0.05]
+
     temp_video = OUT / "silent_visual.mp4"
     writer = cv2.VideoWriter(str(temp_video), cv2.VideoWriter_fourcc(*"mp4v"), FPS, (WIDTH, HEIGHT))
     if not writer.isOpened():
         raise RuntimeError("OpenCV could not create the temporary video. Check codec installation.")
     sections = ["BREAKING UPDATE", "MAIN HEADLINE", "WHAT HAPPENED", "KEY DETAILS", "POLITICAL REACTION", "WHAT TO WATCH", "YOUR TAKE"]
-    previous_scene_frame = None
-    transition_frames = max(1, int(0.45 * FPS))
-    for i, (title, subtitle, seconds) in enumerate(zip(titles, subtitles, durations)):
+    total_frames = max(1, int(round(duration * FPS)))
+    transition_frames = max(1, int(0.3 * FPS))
+    previous_frame = None
+    for n, scene in enumerate(plan):
+        i = scene["index"]
         custom_image = (scene_images or {}).get(i + 1)
-        scene_visuals = [custom_image] if custom_image else []
-        frame = make_scene(title, subtitle or data["narration"], i+1, len(titles),
-                           section=sections[min(i,len(sections)-1)],
-                           visual_paths=scene_visuals, visual_points=points)
-        frames = max(1, int(seconds*FPS))
-        scene_last_frame = None
-        for f in range(frames):
-            progress = f / max(1, frames-1)
-            animated = animate_scene_frame(frame, progress, i+1)
-            # A brief red broadcast flash at the start of each new segment.
-            if f < max(1, int(0.10*FPS)):
-                alpha = 0.10 * (1.0 - f / max(1, int(0.10*FPS)))
-                tint = np.zeros_like(animated); tint[:] = (220, 25, 42)
-                animated = cv2.addWeighted(animated, 1-alpha, tint, alpha, 0)
-            if previous_scene_frame is not None and f < transition_frames:
-                alpha = (f+1)/transition_frames
-                output_frame = cv2.addWeighted(previous_scene_frame, 1-alpha, animated, alpha, 0)
-            else:
-                output_frame = animated
-            writer.write(cv2.cvtColor(output_frame, cv2.COLOR_RGB2BGR))
-            scene_last_frame = animated
-        previous_scene_frame = scene_last_frame
+        rendered = {}
+        first = int(round(scene["start"] * FPS))
+        last = total_frames if n == len(plan) - 1 else int(round(scene["end"] * FPS))
+        cues = scene["cues"] or [{"text": "", "start": scene["start"]}]
+        for f in range(first, last):
+            t = f / FPS
+            cue_index = max([k for k, cue in enumerate(cues) if cue["start"] <= t + 1e-6] or [0])
+            if cue_index not in rendered:
+                rendered[cue_index] = make_scene(
+                    scene["title"], cues[cue_index]["text"], i + 1, len(titles),
+                    section=sections[min(i, len(sections) - 1)],
+                    visual_paths=[custom_image] if custom_image else [], visual_points=points)
+            frame = rendered[cue_index]
+            if previous_frame is not None and f - first < transition_frames:
+                alpha = (f - first + 1) / transition_frames
+                frame = cv2.addWeighted(previous_frame, 1 - alpha, frame, alpha, 0)
+            writer.write(cv2.cvtColor(frame, cv2.COLOR_RGB2BGR))
+            last_written = frame
+        if last > first:
+            previous_frame = last_written
     writer.release()
     final = OUT / "latest.mp4"
     cmd = ["ffmpeg", "-y", "-i", str(temp_video), "-i", str(audio_path),
@@ -1110,9 +1215,22 @@ def render_video(data, audio_path, items=None, scene_images=None):
     return final
 
 async def create_edge_voice(text, path):
+    """Save the narration audio and the time each word is spoken (for subtitle sync)."""
     import edge_tts
-    communicator = edge_tts.Communicate(text, VOICE, rate="+2%", volume="+0%")
-    await communicator.save(str(path))
+    try:
+        communicator = edge_tts.Communicate(text, VOICE, rate="+2%", volume="+0%", boundary="WordBoundary")
+    except TypeError:
+        communicator = edge_tts.Communicate(text, VOICE, rate="+2%", volume="+0%")
+    words = []
+    with open(path, "wb") as audio_file:
+        async for chunk in communicator.stream():
+            if chunk["type"] == "audio":
+                audio_file.write(chunk["data"])
+            elif chunk["type"] in ("WordBoundary", "SentenceBoundary"):
+                start = chunk["offset"] / 10_000_000
+                words.append({"start": start, "end": start + chunk["duration"] / 10_000_000, "text": chunk["text"]})
+    (OUT / "voice_timing.json").write_text(json.dumps(words, ensure_ascii=False, indent=1), encoding="utf-8")
+    return words
 
 def write_approval_pack(data, items):
     lines = [
